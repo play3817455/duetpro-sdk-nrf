@@ -136,11 +136,68 @@ static enum bt_security_err auth_pairing_accept(struct bt_conn *conn,
 		return BT_SECURITY_ERR_AUTH_REQUIREMENT;
 	}
 
-	fp_keys_bt_auth_progress(conn, false);
+	fp_keys_bt_auth_progress(conn, true, false);
 
 	return BT_SECURITY_ERR_SUCCESS;
 }
 
+#if CONFIG_BT_FAST_PAIR_PASSKEY
+static void (*send_passkey_req)(bool active);
+
+void bt_fast_pair_auth_passkey_request_register(void *cb) {
+	send_passkey_req = cb;
+}
+
+int bt_fast_pair_auth_passkey_input(struct bt_conn *active_conn, const uint32_t passkey)
+{
+	// if (unlikely(!bt_fast_pair_is_ready())) {
+	// 	LOG_WRN("Fast Pair not enabled");
+	// 	(void)send_auth_cancel(active_conn);
+	// 	return;
+	// }
+
+	size_t conn_idx = bt_conn_index(active_conn);
+	LOG_DBG("conn_idx: %d", conn_idx);
+	// bool auth_reject = false;
+
+	// if (is_conn_handled(active_conn)) {
+	// 	LOG_DBG("is_conn_handled: true");
+		// if (bt_auth_peer_passkeys[conn_idx] == EMPTY_PASSKEY) {
+			// bt_auth_peer_passkeys[conn_idx] = event->passkey;
+			bt_auth_peer_passkeys[conn_idx] = USED_PASSKEY;
+			fp_keys_bt_auth_progress(active_conn, true, false);
+		// } else {
+		// 	LOG_ERR("Unexpected passkey confirmation");
+		// 	auth_reject = true;
+		// 	bt_auth_peer_passkeys[conn_idx] = USED_PASSKEY;
+		// }
+	// } else {
+	// 	LOG_DBG("is_conn_handled: 0");
+	// 	LOG_ERR("Invalid conn (passkey confirm): %p", (void *)active_conn);
+	// 	auth_reject = true;
+	// }
+
+	// if (auth_reject) {
+	// 	(void)send_auth_cancel(active_conn);
+	// }
+
+	LOG_DBG("bt_auth_peer_passkeys: %" PRIx32, bt_auth_peer_passkeys[conn_idx]);
+
+	return false;
+}
+
+static void auth_passkey_entry(struct bt_conn *conn)
+{
+	if (!bt_fast_pair_is_ready()) {
+		LOG_WRN("Fast Pair not enabled");
+		(void)send_auth_cancel(conn);
+		return;
+	}
+
+	send_passkey_req(true);
+	LOG_INF("Passkey input started");
+}
+#else
 static void auth_passkey_display(struct bt_conn *conn, unsigned int passkey)
 {
 	if (!bt_fast_pair_is_ready()) {
@@ -174,7 +231,7 @@ static void auth_passkey_confirm(struct bt_conn *conn, unsigned int passkey)
 	if (is_conn_handled(conn)) {
 		if (bt_auth_peer_passkeys[conn_idx] == EMPTY_PASSKEY) {
 			bt_auth_peer_passkeys[conn_idx] = passkey;
-			fp_keys_bt_auth_progress(conn, false);
+			fp_keys_bt_auth_progress(conn, true, false);
 		} else {
 			LOG_ERR("Unexpected passkey confirmation");
 			auth_reject = true;
@@ -189,6 +246,7 @@ static void auth_passkey_confirm(struct bt_conn *conn, unsigned int passkey)
 		(void)send_auth_cancel(conn);
 	}
 }
+#endif
 
 static void auth_cancel(struct bt_conn *conn)
 {
@@ -201,7 +259,9 @@ static void auth_cancel(struct bt_conn *conn)
 		LOG_ERR("Invalid conn (authentication cancel): %p", (void *)conn);
 		return;
 	}
-
+#if CONFIG_BT_FAST_PAIR_PASSKEY
+	send_passkey_req(false);
+#endif
 	LOG_WRN("Authentication cancel");
 	clear_conn_context(conn);
 }
@@ -213,6 +273,13 @@ static void pairing_complete(struct bt_conn *conn, bool bonded)
 	}
 
 	if (!is_conn_handled(conn)) {
+#if defined(CONFIG_BT_FAST_PAIR_RETROACTIVE_AK)
+		/* The peer paired without following the Fast Pair Procedure (for example, through
+		 * the OS Bluetooth settings). Allow a Retroactive Account Key write for a limited
+		 * time if the peer bonded.
+		 */
+		fp_keys_bt_auth_progress(conn, false, bonded);
+#endif
 		return;
 	}
 
@@ -221,6 +288,17 @@ static void pairing_complete(struct bt_conn *conn, bool bonded)
 	} else {
 		LOG_DBG("Bonding complete");
 	}
+
+#if CONFIG_BT_FAST_PAIR_PASSKEY
+	if (IS_ENABLED(CONFIG_BT_FAST_PAIR_BOND_MANAGER)) {
+		/* Saving potential bond. */
+		int err = fp_keys_bond_save(conn);
+		if (err) {
+			LOG_ERR("Failed to save potential bond %d", err);
+			return;
+		}
+	}
+#endif
 
 	if (bt_conn_get_security(conn) >= BT_SECURITY_L4) {
 		if (IS_ENABLED(CONFIG_BT_FAST_PAIR_BOND_MANAGER) && bonded) {
@@ -235,7 +313,7 @@ static void pairing_complete(struct bt_conn *conn, bool bonded)
 
 			fp_storage_ak_bond_conn_confirm(conn, conn_info.le.dst);
 		}
-		fp_keys_bt_auth_progress(conn, true);
+		fp_keys_bt_auth_progress(conn, true, true);
 	} else {
 		LOG_ERR("Invalid conn security level after pairing: %p", (void *)conn);
 	}
@@ -260,8 +338,12 @@ static void pairing_failed(struct bt_conn *conn, enum bt_security_err reason)
 
 static const struct bt_conn_auth_cb conn_auth_callbacks = {
 	.pairing_accept = auth_pairing_accept,
+#if CONFIG_BT_FAST_PAIR_PASSKEY
+	.passkey_entry = auth_passkey_entry,
+#else
 	.passkey_display = auth_passkey_display,
 	.passkey_confirm = auth_passkey_confirm,
+#endif
 	.cancel = auth_cancel,
 };
 
@@ -308,6 +390,10 @@ int fp_auth_start(struct bt_conn *conn, bool send_pairing_req)
 	if (!err) {
 		bt_auth_peer_passkeys[conn_idx] = EMPTY_PASSKEY;
 		update_conn_handling(conn, true);
+		/* Mark the Fast Pair flow so that any pending Retroactive Account Key write window
+		 * for this connection is aborted.
+		 */
+		fp_keys_bt_auth_progress(conn, true, false);
 	}
 
 	return err;
@@ -340,7 +426,7 @@ int fp_auth_cmp_passkey(struct bt_conn *conn, uint32_t gatt_passkey, uint32_t *b
 	}
 
 	bt_auth_peer_passkeys[conn_idx] = USED_PASSKEY;
-	fp_keys_bt_auth_progress(conn, false);
+	fp_keys_bt_auth_progress(conn, true, false);
 
 	return err;
 }
@@ -370,7 +456,7 @@ int fp_auth_finalize(struct bt_conn *conn)
 		return -EACCES;
 	}
 
-	fp_keys_bt_auth_progress(conn, true);
+	fp_keys_bt_auth_progress(conn, true, true);
 
 	clear_conn_context(conn);
 

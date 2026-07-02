@@ -24,7 +24,7 @@ config BT_HIDS_MAX_CLIENT_COUNT
 config BT_HIDS_ATTR_MAX
 	int "Maximum number of GATT attribute descriptors"
 	default 30
-	range 0 50
+	range 0 60
 	help
 	  Maximum number of GATT attribute descriptors that can be set for HIDS.
 

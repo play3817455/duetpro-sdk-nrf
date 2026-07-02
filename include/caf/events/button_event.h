@@ -34,6 +34,9 @@ struct button_event {
 
 	/** Information if the button was pressed or released. */
 	bool pressed;
+
+	/** Information if the button is virtual. */
+	bool is_virtual;
 };
 
 #ifdef __cplusplus

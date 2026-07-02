@@ -67,6 +67,13 @@ extern "C" {
 #define BT_FAST_PAIR_UUID_BEACON_ACTIONS \
 	BT_UUID_DECLARE_128(BT_FAST_PAIR_UUID_BEACON_ACTIONS_VAL)
 
+/** Fast Pair Message Stream PSM (Protocol Service Multiplexor) Characteristic UUID value. */
+#define BT_FAST_PAIR_UUID_MESSAGE_STREAM_PSM_VAL \
+	BT_UUID_128_ENCODE(0xFE2C1239, 0x8366, 0x4814, 0x8EB0, 0x01DE32100BEA)
+/** Fast Pair Message Stream PSM (Protocol Service Multiplexor) Characteristic UUID. */
+#define BT_FAST_PAIR_UUID_MESSAGE_STREAM_PSM \
+	BT_UUID_DECLARE_128(BT_FAST_PAIR_UUID_MESSAGE_STREAM_PSM_VAL)
+
 #ifdef __cplusplus
 }
 #endif

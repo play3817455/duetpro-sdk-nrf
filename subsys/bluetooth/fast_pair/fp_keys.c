@@ -25,14 +25,25 @@ LOG_MODULE_DECLARE(fast_pair, CONFIG_BT_FAST_PAIR_LOG_LEVEL);
 #define EMPTY_AES_KEY_BYTE	0xff
 #define FP_ACCOUNT_KEY_PREFIX	0x04
 
-#define FP_KEY_TIMEOUT				K_SECONDS(10)
+#if defined(CONFIG_BT_FAST_PAIR_RETROACTIVE_AK)
+#define FP_KEY_TIMEOUT				K_MINUTES(2)
+#else
+#define FP_KEY_TIMEOUT				K_SECONDS(60)
+#endif
+
 #define FP_KEY_GEN_FAILURE_MAX_CNT		10
 #define FP_KEY_GEN_FAILURE_CNT_RESET_TIMEOUT	K_MINUTES(5)
+
+#if defined(CONFIG_BT_FAST_PAIR_RETROACTIVE_AK)
+#define FP_KEY_RETROACTIVE_KEY_WRITE_TIMEOUT \
+	K_SECONDS(CONFIG_BT_FAST_PAIR_RETROACTIVE_AK_TIMEOUT_S)
+#endif
 
 BUILD_ASSERT(FP_ACCOUNT_KEY_LEN == FP_CRYPTO_AES128_KEY_LEN);
 
 enum wait_for {
 	WAIT_FOR_ACCOUNT_KEY_BIT_POS,
+	WAIT_FOR_RETROACTIVE_KEY_WRITE_BIT_POS,
 	WAIT_FOR_PERSONALIZED_NAME_BIT_POS,
 	WAIT_FOR_COUNT,
 };
@@ -82,15 +93,16 @@ static void key_timeout(struct fp_procedure *proc)
 
 static void invalidate_key(struct fp_procedure *proc)
 {
-	if (proc->state != FP_STATE_INITIAL) {
-		int ret;
+	int ret;
 
-		key_timeout(proc);
+	/* The timeout work can also be scheduled in the FP_STATE_INITIAL state while the
+	 * Retroactive Account Key write window is open, so always cancel it.
+	 */
+	ret = k_work_cancel_delayable(&proc->timeout);
+	__ASSERT_NO_MSG(ret == 0);
+	ARG_UNUSED(ret);
 
-		ret = k_work_cancel_delayable(&proc->timeout);
-		__ASSERT_NO_MSG(ret == 0);
-		ARG_UNUSED(ret);
-	}
+	key_timeout(proc);
 }
 
 static void connected(struct bt_conn *conn, uint8_t err)
@@ -337,6 +349,16 @@ int fp_keys_generate_key(const struct bt_conn *conn, struct fp_keys_keygen_param
 		key_gen_failure_cnt = 0;
 		__ASSERT_NO_MSG(is_key_generated(proc->state));
 
+#if defined(CONFIG_BT_FAST_PAIR_RETROACTIVE_AK)
+		if (proc->wait_for_mask & BIT(WAIT_FOR_RETROACTIVE_KEY_WRITE_BIT_POS)) {
+			/* The timeout work is already scheduled to measure the Retroactive
+			 * Account Key write window. Cancel it before rescheduling below.
+			 */
+			ret = k_work_cancel_delayable(&proc->timeout);
+			__ASSERT_NO_MSG(ret == 0);
+		}
+#endif
+
 		ret = k_work_schedule(&proc->timeout, FP_KEY_TIMEOUT);
 		__ASSERT_NO_MSG(ret == 1);
 		ARG_UNUSED(ret);
@@ -433,14 +455,84 @@ int fp_keys_wait_for_personalized_name(const struct bt_conn *conn)
 	return 0;
 }
 
-void fp_keys_bt_auth_progress(const struct bt_conn *conn, bool authenticated)
+#if defined(CONFIG_BT_FAST_PAIR_RETROACTIVE_AK)
+int fp_keys_retroactive_account_key_write(const struct bt_conn *conn)
 {
 	__ASSERT_NO_MSG(bt_fast_pair_is_ready());
 
 	struct fp_procedure *proc = &fp_procedures[bt_conn_index(conn)];
+	int err = 0;
 
-	if (is_key_generated(proc->state)) {
-		int ret;
+	/* The shared secret must already be established from the Seeker's public key and the
+	 * Retroactive Account Key write window must still be open.
+	 */
+	if (!is_key_generated(proc->state) ||
+	    !(proc->wait_for_mask & BIT(WAIT_FOR_RETROACTIVE_KEY_WRITE_BIT_POS))) {
+		err = -EACCES;
+	}
+
+	if (err) {
+		invalidate_key(proc);
+		return err;
+	}
+
+	if (IS_ENABLED(CONFIG_BT_FAST_PAIR_STORAGE_AK_BOND)) {
+		/* The peer bonded outside of the Fast Pair flow, so the Account Key association
+		 * with the Bluetooth bond has not been created yet. Create and confirm it now so
+		 * that the upcoming Account Key write can be linked to the existing bond. This is
+		 * done as late as possible to minimize the time window in which a disconnection
+		 * could cause the bond manager to remove the (already legitimate) bond.
+		 */
+		struct bt_conn_info conn_info;
+
+		err = bt_conn_get_info(conn, &conn_info);
+		if (err) {
+			LOG_ERR("Retroactive: failed to get conn info: err=%d", err);
+			invalidate_key(proc);
+			return err;
+		}
+
+		err = fp_storage_ak_bond_conn_create(conn, conn_info.le.dst, NULL);
+		if (err) {
+			LOG_WRN("Retroactive: failed to create AK bond association: err=%d", err);
+			invalidate_key(proc);
+			return err;
+		}
+
+		fp_storage_ak_bond_conn_confirm(conn, conn_info.le.dst);
+	}
+
+	/* Consume the window (only one Account Key can be written) and allow the Account Key
+	 * write without relying on the Bluetooth authentication progress.
+	 */
+	WRITE_BIT(proc->wait_for_mask, WAIT_FOR_RETROACTIVE_KEY_WRITE_BIT_POS, 0);
+	WRITE_BIT(proc->wait_for_mask, WAIT_FOR_ACCOUNT_KEY_BIT_POS, 1);
+
+	return 0;
+}
+#endif /* CONFIG_BT_FAST_PAIR_RETROACTIVE_AK */
+
+void fp_keys_bt_auth_progress(const struct bt_conn *conn, bool fast_pair_flow, bool paired)
+{
+	__ASSERT_NO_MSG(bt_fast_pair_is_ready());
+
+	struct fp_procedure *proc = &fp_procedures[bt_conn_index(conn)];
+	int ret;
+
+	if (fast_pair_flow) {
+#if defined(CONFIG_BT_FAST_PAIR_RETROACTIVE_AK)
+		/* The peer follows the Fast Pair Procedure, so abort any pending Retroactive
+		 * Account Key write that was allowed for this connection.
+		 */
+		if (proc->wait_for_mask & BIT(WAIT_FOR_RETROACTIVE_KEY_WRITE_BIT_POS)) {
+			LOG_WRN("Fast Pair Procedure used while waiting for Retroactive AK write");
+			WRITE_BIT(proc->wait_for_mask, WAIT_FOR_RETROACTIVE_KEY_WRITE_BIT_POS, 0);
+		}
+#endif
+
+		if (!is_key_generated(proc->state)) {
+			return;
+		}
 
 		ret = k_work_cancel_delayable(&proc->timeout);
 		__ASSERT_NO_MSG(ret == 0);
@@ -448,13 +540,41 @@ void fp_keys_bt_auth_progress(const struct bt_conn *conn, bool authenticated)
 		__ASSERT_NO_MSG(ret == 1);
 		ARG_UNUSED(ret);
 
-		if (authenticated) {
+		if (paired) {
 			if (proc->wait_for_mask & BIT(WAIT_FOR_ACCOUNT_KEY_BIT_POS)) {
 				LOG_ERR("Already waiting for account key write");
 			} else {
 				WRITE_BIT(proc->wait_for_mask, WAIT_FOR_ACCOUNT_KEY_BIT_POS, 1);
 			}
 		}
+	} else {
+#if defined(CONFIG_BT_FAST_PAIR_RETROACTIVE_AK)
+		/* The peer paired without following the Fast Pair Procedure. */
+		if (is_key_generated(proc->state)) {
+			LOG_WRN("Invalid state during normal pairing flow");
+			invalidate_key(proc);
+			return;
+		}
+
+		if (!paired) {
+			return;
+		}
+
+		LOG_INF("Allow Retroactive Account Key write (%d s window)",
+			CONFIG_BT_FAST_PAIR_RETROACTIVE_AK_TIMEOUT_S);
+		WRITE_BIT(proc->wait_for_mask, WAIT_FOR_RETROACTIVE_KEY_WRITE_BIT_POS, 1);
+
+		/* Allow the public-key Key-based Pairing request during the window even when the
+		 * device is not in pairing mode (for example, advertising as not discoverable).
+		 */
+		proc->pairing_mode = true;
+
+		ret = k_work_schedule(&proc->timeout, FP_KEY_RETROACTIVE_KEY_WRITE_TIMEOUT);
+		__ASSERT_NO_MSG(ret == 1);
+#else
+		ARG_UNUSED(paired);
+#endif
+		ARG_UNUSED(ret);
 	}
 }
 
@@ -476,6 +596,18 @@ static void timeout_fn(struct k_work *w)
 	__ASSERT_NO_MSG(bt_fast_pair_is_ready());
 
 	struct fp_procedure *proc = CONTAINER_OF(w, struct fp_procedure, timeout.work);
+
+#if defined(CONFIG_BT_FAST_PAIR_RETROACTIVE_AK)
+	if (proc->wait_for_mask & BIT(WAIT_FOR_RETROACTIVE_KEY_WRITE_BIT_POS)) {
+		/* Retroactive Account Key write window elapsed without a Key-based Pairing
+		 * request, so no shared secret has been generated.
+		 */
+		__ASSERT_NO_MSG(!is_key_generated(proc->state));
+		LOG_INF("Retroactive Account Key write timed out");
+		key_timeout(proc);
+		return;
+	}
+#endif
 
 	__ASSERT_NO_MSG(is_key_generated(proc->state));
 

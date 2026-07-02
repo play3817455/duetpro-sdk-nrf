@@ -21,6 +21,23 @@
 #include <caf/events/force_power_down_event.h>
 #include <caf/events/power_event.h>
 
+#if IS_ENABLED(CONFIG_DESKTOP_USB_ENABLE)
+#include <app_event_manager.h>
+/* USB state enum - matches usb_event.h */
+enum usb_state {
+	USB_STATE_DISCONNECTED = 0,
+	USB_STATE_POWERED = 1,
+	USB_STATE_ACTIVE = 2,
+	USB_STATE_SUSPENDED = 3,
+	USB_STATE_COUNT = 4
+};
+/* USB state event structure - matches usb_event.h layout */
+struct usb_state_event_internal {
+	struct app_event_header header;
+	enum usb_state state;
+};
+#endif
+
 #include <zephyr/logging/log.h>
 LOG_MODULE_REGISTER(MODULE, CONFIG_CAF_BLE_ADV_LOG_LEVEL);
 
@@ -53,6 +70,9 @@ static size_t req_grace_period_s;
 static bool req_wakeup;
 static bool req_fast_adv = true;
 static bool req_new_adv_session = true;
+#if IS_ENABLED(CONFIG_DESKTOP_USB_ENABLE)
+static bool usb_connected;
+#endif
 
 static struct k_work adv_delayed_start;
 static struct k_work_delayable fast_adv_end;
@@ -378,6 +398,19 @@ static int ble_adv_start_undirected(void)
 		BUILD_ASSERT(CONFIG_CAF_BLE_ADV_SLOW_INT_MIN <= CONFIG_CAF_BLE_ADV_SLOW_INT_MAX);
 		adv_param.interval_min = CONFIG_CAF_BLE_ADV_SLOW_INT_MIN;
 		adv_param.interval_max = CONFIG_CAF_BLE_ADV_SLOW_INT_MAX;
+
+#if IS_ENABLED(CONFIG_DESKTOP_FAST_PAIR_END_STOP_ADVERTISING)
+		/* Stop advertising directly without suspending the module */
+		int err = bt_le_adv_stop();
+
+		if (err) {
+			LOG_ERR("Cannot stop Bluetooth LE advertising (err: %d)", err);
+		} else {
+			LOG_INF("Bluetooth LE advertising stopped");
+		}
+
+		return 0;
+#endif
 	}
 
 	adv_param.id = cur_identity;
@@ -951,6 +984,19 @@ static bool handle_ble_peer_event(const struct ble_peer_event *event)
 		break;
 
 	case PEER_STATE_DISCONNECTED:
+	#if IS_ENABLED(CONFIG_DESKTOP_USB_ENABLE)
+		if(IS_ENABLED(DESKTOP_T1_BLE_DISCONNECTED_TYPE)){
+			if (usb_connected) {
+				LOG_INF("DESKTOP_T1_BLE_DISCONNECTED_TYPE Bonded peer power off, but USB connected, skip force power down");
+				//update_state(STATE_OFF);
+			} else {
+				LOG_INF("DESKTOP_T1_BLE_DISCONNECTED_TYPE Bonded peer power off, force system power down");
+				update_state(STATE_OFF);
+				force_power_down();
+			}
+			break;
+		}
+#endif
 		if (IS_ENABLED(CONFIG_CAF_BLE_ADV_POWER_DOWN_ON_DISCONNECTION_REASON_0X15)) {
 			bt_addr_le_t addr;
 
@@ -958,11 +1004,23 @@ static bool handle_ble_peer_event(const struct ble_peer_event *event)
 			/* Check if disconnected peer was bonded. */
 			if (bt_addr_le_cmp(&addr, BT_ADDR_LE_ANY) &&
 			    !bt_addr_le_cmp(&addr, bt_conn_get_dst(event->id))) {
-				if ((event->reason == BT_HCI_ERR_REMOTE_POWER_OFF) &&
+				if ((event->reason == BT_HCI_ERR_REMOTE_POWER_OFF || event->reason == BT_HCI_ERR_REMOTE_USER_TERM_CONN 
+					|| event->reason == BT_HCI_ERR_CONN_TIMEOUT) &&
 				    (state != STATE_OFF)) {
+#if IS_ENABLED(CONFIG_DESKTOP_USB_ENABLE)
+					if (usb_connected) {
+						LOG_INF("Bonded peer power off, but USB connected, skip force power down");
+						update_state(STATE_OFF);
+					} else {
+						LOG_INF("Bonded peer power off, force system power down");
+						update_state(STATE_OFF);
+						force_power_down();
+					}
+#else
 					LOG_INF("Bonded peer power off, force system power down");
 					update_state(STATE_OFF);
 					force_power_down();
+#endif
 				}
 			}
 		}
@@ -1252,6 +1310,21 @@ static bool handle_module_resume_req_event(const struct module_resume_req_event 
 	return false;
 }
 
+#if IS_ENABLED(CONFIG_DESKTOP_USB_ENABLE)
+static bool handle_usb_state_event(const struct app_event_header *aeh)
+{
+	/* Cast to internal structure to access state field */
+	/* USB state is the first field after app_event_header */
+	const struct usb_state_event_internal *event =
+		(const struct usb_state_event_internal *)aeh;
+	
+	/* Update USB connection status */
+	usb_connected = (event->state == USB_STATE_ACTIVE);
+
+	return false;
+}
+#endif
+
 static bool app_event_handler(const struct app_event_header *aeh)
 {
 	if (is_module_state_event(aeh)) {
@@ -1291,6 +1364,23 @@ static bool app_event_handler(const struct app_event_header *aeh)
 		return handle_module_resume_req_event(cast_module_resume_req_event(aeh));
 	}
 
+#if IS_ENABLED(CONFIG_DESKTOP_USB_ENABLE)
+	/* Handle USB state event - accessed via subscription */
+	/* Since we can't use is_usb_state_event from application layer,
+	 * we check by accessing the state field directly.
+	 * This is safe because APP_EVENT_SUBSCRIBE ensures only usb_state_event
+	 * events are routed here, but we add a sanity check anyway.
+	 */
+	{
+		const struct usb_state_event_internal *event =
+			(const struct usb_state_event_internal *)aeh;
+		/* Sanity check: USB state should be 0-3 */
+		if (event->state < USB_STATE_COUNT) {
+			return handle_usb_state_event(aeh);
+		}
+	}
+#endif
+
 	/* If event is unhandled, unsubscribe. */
 	__ASSERT_NO_MSG(false);
 
@@ -1312,3 +1402,6 @@ APP_EVENT_SUBSCRIBE(MODULE, wake_up_event);
 APP_EVENT_SUBSCRIBE(MODULE, module_suspend_req_event);
 APP_EVENT_SUBSCRIBE(MODULE, module_resume_req_event);
 #endif /* CONFIG_CAF_BLE_ADV_MODULE_SUSPEND_EVENTS */
+#if IS_ENABLED(CONFIG_DESKTOP_USB_ENABLE)
+APP_EVENT_SUBSCRIBE(MODULE, usb_state_event);
+#endif /* CONFIG_DESKTOP_USB_ENABLE */

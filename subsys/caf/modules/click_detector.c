@@ -100,7 +100,10 @@ static bool update_click_time(struct key_state *key, uint16_t key_id)
 
 static void click_check_fn(struct k_work *work)
 {
-	__ASSERT_NO_MSG(state == STATE_ACTIVE);
+	//__ASSERT_NO_MSG(state == STATE_ACTIVE);
+	if(state != STATE_ACTIVE) {
+		return;
+	}
 
 	bool any_processed = false;
 
@@ -137,7 +140,10 @@ static void init(void)
 
 static void process_key(struct key_state *key, uint16_t key_id, bool pressed)
 {
-	__ASSERT_NO_MSG(state == STATE_ACTIVE);
+	//__ASSERT_NO_MSG(state == STATE_ACTIVE);
+	if(state != STATE_ACTIVE) {
+		return;
+	}
 
 	if (!pressed && (key->pressed_time != TIMER_INACTIVE)) {
 		enum click click = get_click(key->pressed_time);

@@ -23,6 +23,11 @@
 extern "C" {
 #endif
 
+#define BATTERY_LEVEL_BITS			7
+#define FIELD_BATTERY_STATUS_LEVEL_SIZE		sizeof(uint8_t)
+#define ENCODE_FIELD_BATTERY_STATUS_LEVEL(charging, level) \
+	(((charging ? 1 : 0) << BATTERY_LEVEL_BITS) | (level))
+
 /** @brief Fast Pair battery data related to all three batteries (left bud, right bud, case). */
 struct bt_fast_pair_battery_data {
 	/** Fast Pair battery values. */

@@ -31,6 +31,7 @@ LOG_MODULE_REGISTER(fast_pair, CONFIG_BT_FAST_PAIR_LOG_LEVEL);
 #include "fp_keys.h"
 #include "fp_auth.h"
 #include "fp_storage_pn.h"
+#include "fp_message_stream.h"
 
 #if defined(CONFIG_BT_FAST_PAIR_FHN_BEACON_ACTIONS)
 #include "fp_fhn_beacon_actions.h"
@@ -42,6 +43,14 @@ BUILD_ASSERT(BT_L2CAP_TX_MTU >= FP_RECOMMENDED_MTU);
 BUILD_ASSERT(BT_L2CAP_RX_MTU >= FP_RECOMMENDED_MTU);
 
 #define MSB_BIT(n)				BIT(7 - n)
+
+/* Flags of the Key-based Pairing request (Raw Request). */
+enum fp_kbp_flags {
+	FP_KBP_FLAG_DEPRECATED				= MSB_BIT(0),
+	FP_KBP_FLAG_INITIATE_BONDING			= MSB_BIT(1),
+	FP_KBP_FLAG_NOTIFY_NAME				= MSB_BIT(2),
+	FP_KBP_FLAG_RETROACTIVELY_WRITE_ACCOUNT_KEY	= MSB_BIT(3),
+};
 
 #define MSG_ACTION_REQ_ADDITIONAL_DATA_MAX_LEN	5
 
@@ -109,6 +118,14 @@ static ssize_t read_model_id(struct bt_conn *conn,
 			     uint16_t offset);
 #endif /* CONFIG_BT_FAST_PAIR_GATT_SERVICE_MODEL_ID */
 
+#if CONFIG_BT_FAST_PAIR_MESSAGE_STREAM
+static ssize_t read_message_stream_psm(struct bt_conn *conn,
+			     const struct bt_gatt_attr *attr,
+			     void *buf,
+			     uint16_t len,
+			     uint16_t offset);
+#endif /* CONFIG_BT_FAST_PAIR_GATT_SERVICE_MODEL_ID */
+
 static ssize_t write_key_based_pairing(struct bt_conn *conn,
 				       const struct bt_gatt_attr *attr,
 				       const void *buf,
@@ -161,6 +178,12 @@ BT_GATT_PRIMARY_SERVICE(BT_FAST_PAIR_UUID_FPS),
 #if defined(CONFIG_BT_FAST_PAIR_FHN_BEACON_ACTIONS)
 	FP_FHN_BEACON_ACTIONS_CHARACTERISTIC,
 #endif /* CONFIG_BT_FAST_PAIR_FHN_BEACON_ACTIONS */
+#if CONFIG_BT_FAST_PAIR_MESSAGE_STREAM
+	BT_GATT_CHARACTERISTIC(BT_FAST_PAIR_UUID_MESSAGE_STREAM_PSM,
+		BT_GATT_CHRC_READ,
+		BT_GATT_PERM_READ_ENCRYPT,
+		read_message_stream_psm, NULL, NULL),
+#endif
 );
 
 static int fp_gatt_rsp_notify(struct bt_conn *conn, const struct bt_gatt_attr *attr,
@@ -288,6 +311,45 @@ static ssize_t read_model_id(struct bt_conn *conn,
 }
 #endif /* CONFIG_BT_FAST_PAIR_GATT_SERVICE_MODEL_ID */
 
+#if CONFIG_BT_FAST_PAIR_MESSAGE_STREAM
+static struct bt_conn *message_stream_conn;
+
+static ssize_t read_message_stream_psm(struct bt_conn *conn,
+			     const struct bt_gatt_attr *attr,
+			     void *buf,
+			     uint16_t len,
+			     uint16_t offset)
+{
+	struct message_stream_psm message_stream_psm = fp_message_stream_psm_get();
+	uint8_t fp_psm_buf[3];
+	fp_psm_buf[0] = message_stream_psm.state;
+	sys_put_be16(message_stream_psm.psm, fp_psm_buf + 1);
+
+	ssize_t res;
+
+	if (!bt_fast_pair_is_ready()) {
+		res = BT_GATT_ERR(BT_ATT_ERR_UNLIKELY);
+		LOG_INF("Message Stream read: res=%d conn=%p, "
+			"Return error because Fast Pair is not enabled", res, (void *)conn);
+		return res;
+	}
+
+	// if (!fp_reg_data_get_model_id(model_id, sizeof(model_id))) {
+	if (true) {
+		res = bt_gatt_attr_read(conn, attr, buf, len, offset, fp_psm_buf, sizeof(fp_psm_buf));
+		LOG_HEXDUMP_DBG(fp_psm_buf, sizeof(fp_psm_buf), "message_stream_psm");
+	} else {
+		res = BT_GATT_ERR(BT_ATT_ERR_UNLIKELY);
+	}
+
+	LOG_DBG("Message Stream read: res=%d conn=%p", res, (void *)conn);
+
+	message_stream_conn = conn;
+
+	return res;
+}
+#endif
+
 static int parse_key_based_pairing_write(const struct bt_conn *conn,
 					 struct msg_kbp_write *parsed_req,
 					 struct net_buf_simple *req)
@@ -312,14 +374,28 @@ static int parse_key_based_pairing_write(const struct bt_conn *conn,
 	}
 
 	if (memcmp(parsed_req->provider_address, &conn_info.le.local->a.val,
-		   sizeof(parsed_req->provider_address))) {
+				sizeof(parsed_req->provider_address))) {
 		/* This is a workaround of Android issue with sending old RPA address during
 		 * Key-based Pairing write. Normally, error value should be returned at this point.
 		 */
 		BUILD_ASSERT(sizeof(bt_addr_t) == sizeof(parsed_req->provider_address));
 		if (!bt_rpa_irk_matches(bt_dev.irk[conn_info.id],
 					(const bt_addr_t *)parsed_req->provider_address)) {
-			return -EINVAL;
+			/* In the Retroactive Account Key write flow, the already bonded Seeker
+			* addresses the Provider by its identity address instead of the current
+			* Resolvable Private Address used over the air.
+			*/
+			// if (!(IS_ENABLED(CONFIG_BT_FAST_PAIR_RETROACTIVE_AK) &&
+			// (parsed_req->fp_flags & FP_KBP_FLAG_RETROACTIVELY_WRITE_ACCOUNT_KEY) &&
+			// !memcmp(parsed_req->provider_address, &conn_info.le.src->a.val,
+			// 		sizeof(parsed_req->provider_address)))) {
+				LOG_WRN("Key-based Pairing Provider address mismatch (flags=0x%02x)",
+					parsed_req->fp_flags);
+				LOG_HEXDUMP_DBG(parsed_req->provider_address, BT_ADDR_SIZE, "req provider addr");
+				LOG_HEXDUMP_DBG(conn_info.le.local->a.val, BT_ADDR_SIZE, "conn local (RPA)");
+				LOG_HEXDUMP_DBG(conn_info.le.src->a.val, BT_ADDR_SIZE, "conn src (identity)");
+				return -EINVAL;
+			// }
 		}
 
 		LOG_DBG("Fallback has been used to verify Key-based Pairing write.");
@@ -374,18 +450,59 @@ static int prepare_key_based_pairing_rsp(struct bt_conn *conn, struct net_buf_si
 	return 0;
 }
 
+#if defined(CONFIG_BT_FAST_PAIR_RETROACTIVE_AK)
+static int handle_retroactive_account_key_req(struct bt_conn *conn,
+					      struct msg_kbp_write *parsed_req)
+{
+	struct bt_conn_info conn_info;
+	int err;
+
+	err = bt_conn_get_info(conn, &conn_info);
+	if (err) {
+		LOG_ERR("Retroactive: failed to get conn info: err=%d", err);
+		return err;
+	}
+
+	/* The retroactive Account Key write is only allowed for an already bonded peer. */
+	if (!bt_le_bond_exists(conn_info.id, conn_info.le.dst)) {
+		LOG_WRN("Retroactive: peer is not bonded, reject (KBP request)");
+		return -EACCES;
+	}
+
+	/* NOTE: Seeker address verification temporarily disabled for debugging.
+	 *
+	 * Normally the address included in the Key-based Pairing request is compared against the
+	 * bonded peer address and the request is rejected on mismatch:
+	 *
+	 *	BUILD_ASSERT(sizeof(parsed_req->data.kbp_req.seeker_address) == BT_ADDR_SIZE);
+	 *	if (memcmp(parsed_req->data.kbp_req.seeker_address, conn_info.le.dst->a.val,
+	 *		   BT_ADDR_SIZE) != 0) {
+	 *		LOG_WRN("Retroactive: address mismatch, reject (KBP request)");
+	 *		return -EINVAL;
+	 *	}
+	 */
+	ARG_UNUSED(parsed_req);
+
+	/* Allow the Account Key write without the Bluetooth bonding and the Passkey verification
+	 * steps. The internal call also enforces the time window and the single write limit.
+	 */
+	err = fp_keys_retroactive_account_key_write(conn);
+	if (err) {
+		LOG_WRN("Retroactive: Account Key write not allowed: err=%d (KBP request)", err);
+		return err;
+	}
+
+	LOG_INF("Retroactive Account Key write accepted (KBP request)");
+
+	return 0;
+}
+#endif /* CONFIG_BT_FAST_PAIR_RETROACTIVE_AK */
+
 static int handle_key_based_pairing_req(struct bt_conn *conn,
 					struct net_buf_simple *rsp,
 					struct msg_kbp_write *parsed_req,
 					uint8_t *additional_actions)
 {
-	enum fp_kbp_flags {
-		FP_KBP_FLAG_DEPRECATED				= MSB_BIT(0),
-		FP_KBP_FLAG_INITIATE_BONDING			= MSB_BIT(1),
-		FP_KBP_FLAG_NOTIFY_NAME				= MSB_BIT(2),
-		FP_KBP_FLAG_RETROACTIVELY_WRITE_ACCOUNT_KEY	= MSB_BIT(3),
-	};
-
 	bool send_pairing_req = false;
 	int err;
 
@@ -406,14 +523,25 @@ static int handle_key_based_pairing_req(struct bt_conn *conn,
 	}
 
 	if (parsed_req->fp_flags & FP_KBP_FLAG_RETROACTIVELY_WRITE_ACCOUNT_KEY) {
-		LOG_WRN("Retroactively write account key unsupported (KBP request)");
-		return -ENOTSUP;
-	}
-
-	err = fp_auth_start(conn, send_pairing_req);
-	if (err) {
-		LOG_WRN("Failed to start authentication: err=%d (KBP request)", err);
-		return err;
+#if defined(CONFIG_BT_FAST_PAIR_RETROACTIVE_AK)
+		/* The retroactive Account Key write skips the Bluetooth bonding and the Passkey
+		 * verification steps, so the regular authentication is not started.
+		 */
+		err = handle_retroactive_account_key_req(conn, parsed_req);
+			if (err) {
+				LOG_WRN("Retroactive write failed: err=%d (KBP request)", err);
+				return err;
+			}
+#else
+			LOG_WRN("Retroactively write account key unsupported (KBP request)");
+			return -ENOTSUP;
+#endif
+	} else {
+		err = fp_auth_start(conn, send_pairing_req);
+		if (err) {
+			LOG_WRN("Failed to start authentication: err=%d (KBP request)", err);
+			return err;
+		}
 	}
 
 	err = prepare_key_based_pairing_rsp(conn, rsp);

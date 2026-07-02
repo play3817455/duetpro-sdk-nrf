@@ -88,10 +88,10 @@ enum bt_fast_pair_battery_comp {
 	BT_FAST_PAIR_BATTERY_COMP_LEFT_BUD = 0,
 
 	/** Right bud. */
-	BT_FAST_PAIR_BATTERY_COMP_RIGHT_BUD = 1,
+	// BT_FAST_PAIR_BATTERY_COMP_RIGHT_BUD = 1,
 
 	/** Case. */
-	BT_FAST_PAIR_BATTERY_COMP_BUD_CASE = 2,
+	// BT_FAST_PAIR_BATTERY_COMP_BUD_CASE = 2,
 
 	/** Number of battery values. */
 	BT_FAST_PAIR_BATTERY_COMP_COUNT
@@ -326,6 +326,10 @@ int bt_fast_pair_info_cb_register(struct bt_fast_pair_info_cb *cb);
  * @return 0 if the operation was successful. Otherwise, a (negative) error code is returned.
  */
 int bt_fast_pair_factory_reset(void);
+
+int bt_fast_pair_auth_passkey_input(struct bt_conn *active_conn, const uint32_t passkey);
+
+void bt_fast_pair_auth_passkey_request_register(void *cb);
 
 #ifdef __cplusplus
 }

@@ -147,6 +147,23 @@ int fp_keys_store_account_key(const struct bt_conn *conn, const struct fp_accoun
  */
 int fp_keys_store_personalized_name(const struct bt_conn *conn, const char *pn);
 
+/** Start a Retroactive Account Key write for a given connection.
+ *
+ * The function must be called after a valid Key-based Pairing request with the retroactively write
+ * Account Key flag is received and validated. It allows a subsequent Account Key write without
+ * relying on the Bluetooth authentication progress (the Bluetooth bonding and the Passkey
+ * verification steps are skipped because the devices are already bonded). The call succeeds only
+ * when the shared secret has been established and the Retroactive Account Key write window, opened
+ * with @ref fp_keys_bt_auth_progress after a non Fast Pair bond, is still open.
+ *
+ * Only available when the CONFIG_BT_FAST_PAIR_RETROACTIVE_AK Kconfig option is enabled.
+ *
+ * @param[in] conn	Pointer to Bluetooth connection (determines Fast Pair Seeker).
+ *
+ * @return 0 If the operation was successful. Otherwise, a (negative) error code is returned.
+ */
+int fp_keys_retroactive_account_key_write(const struct bt_conn *conn);
+
 /** Inform Fast Pair Keys about an expected Personalized Name write.
  *
  * The function must be called to allow Personalized Name write after receiving an Action Request.
@@ -161,12 +178,15 @@ int fp_keys_wait_for_personalized_name(const struct bt_conn *conn);
 /** Inform Fast Pair Keys about the progress of the Bluetooth authentication procedure.
  *
  * The function must be called to extend validity of the Fast Pair key for given Seeker and to allow
- * Account Key write.
+ * Account Key write. It can also be used outside of the Fast Pair Procedure (with @p fast_pair_flow
+ * set to false) to allow a Retroactive Account Key write after a non Fast Pair bond is created.
  *
  * @param[in] conn		Pointer to Bluetooth connection (determines Fast Pair Seeker).
- * @param[in] authenticated	Boolean informing if connection was already authenticated.
+ * @param[in] fast_pair_flow	Boolean informing if the connected peer follows the Fast Pair
+ *				Procedure.
+ * @param[in] paired		Boolean informing if the connected peer is already paired.
  */
-void fp_keys_bt_auth_progress(const struct bt_conn *conn, bool authenticated);
+void fp_keys_bt_auth_progress(const struct bt_conn *conn, bool fast_pair_flow, bool paired);
 
 /** Drop key of a given Fast Pair Seeker.
  *

@@ -30,6 +30,28 @@ config BT_FAST_PAIR_REQ_PAIRING
 	  With this option enabled, the Fast Pair modules rejects the Fast Pair
 	  procedure that is performed without the Bluetooth pairing operation.
 
+config BT_FAST_PAIR_RETROACTIVE_AK
+	bool "Allow retroactively writing Account Key after a normal bond"
+	help
+	  After a Bluetooth bond is created outside of the Fast Pair flow
+	  (for example, through the OS Bluetooth settings), allow the Seeker to
+	  silently write a single Account Key through the Key-based Pairing
+	  procedure (Raw Request with Flags bit 3 set) for a limited time window.
+	  During this procedure the BR/EDR bonding and the Passkey verification
+	  steps are skipped, because the devices are already bonded. The Provider
+	  verifies that the bonded device address matches the address included in
+	  the request before accepting the Account Key write.
+
+config BT_FAST_PAIR_RETROACTIVE_AK_TIMEOUT_S
+	int "Retroactive Account Key write window (seconds)"
+	depends on BT_FAST_PAIR_RETROACTIVE_AK
+	range 1 60
+	default 60
+	help
+	  Time window (in seconds) during which a retroactive Account Key write is
+	  allowed after a non Fast Pair bond is created. Per the Fast Pair
+	  specification this window must be up to one minute.
+
 config BT_FAST_PAIR_PN
 	bool "Fast Pair Personalized Name extension [EXPERIMENTAL]"
 	select BT_FAST_PAIR_GATT_SERVICE_ADDITIONAL_DATA
@@ -197,6 +219,8 @@ config BT_FAST_PAIR_BOND_MANAGER
 	  the DFU. You can erase it by performing the Fast Pair factory reset. Otherwise, the Fast
 	  Pair enable operation will fail.
 
+config BT_FAST_PAIR_MESSAGE_STREAM
+	bool ""
 module = BT_FAST_PAIR
 module-str = Fast Pair Service
 source "$(ZEPHYR_BASE)/subsys/logging/Kconfig.template.log_config"

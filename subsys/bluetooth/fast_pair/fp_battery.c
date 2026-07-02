@@ -6,18 +6,19 @@
 
 #include <bluetooth/fast_pair/fast_pair.h>
 #include "fp_battery.h"
+#include "fp_message_stream.h"
 
 static struct bt_fast_pair_battery_data fp_battery_data = {
 	.batteries = {
 		[BT_FAST_PAIR_BATTERY_COMP_LEFT_BUD]  = {
-			.charging = false, .level = BT_FAST_PAIR_BATTERY_LEVEL_UNKNOWN
+			.charging = true, .level = BT_FAST_PAIR_BATTERY_LEVEL_UNKNOWN
 		},
-		[BT_FAST_PAIR_BATTERY_COMP_RIGHT_BUD] = {
-			.charging = false, .level = BT_FAST_PAIR_BATTERY_LEVEL_UNKNOWN
-		},
-		[BT_FAST_PAIR_BATTERY_COMP_BUD_CASE]  = {
-			.charging = false, .level = BT_FAST_PAIR_BATTERY_LEVEL_UNKNOWN
-		},
+		// [BT_FAST_PAIR_BATTERY_COMP_RIGHT_BUD] = {
+		// 	.charging = true, .level = BT_FAST_PAIR_BATTERY_LEVEL_UNKNOWN
+		// },
+		// [BT_FAST_PAIR_BATTERY_COMP_BUD_CASE]  = {
+		// 	.charging = true, .level = BT_FAST_PAIR_BATTERY_LEVEL_UNKNOWN
+		// },
 	}
 };
 
@@ -45,6 +46,11 @@ int bt_fast_pair_battery_set(enum bt_fast_pair_battery_comp battery_comp,
 
 	fp_battery_data.batteries[battery_comp] = battery;
 
+	if (bt_fast_pair_is_ready())
+	{
+		message_stream_notify_battery_updated();
+	}
+	
 	return 0;
 }
 

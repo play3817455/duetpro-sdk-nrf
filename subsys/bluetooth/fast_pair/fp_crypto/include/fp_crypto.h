@@ -48,8 +48,8 @@ extern "C" {
 #define FP_CRYPTO_ADDITIONAL_DATA_NONCE_LEN	8U
 /** Length of Additional Data packet header (128 bits = 16 bytes). */
 #define FP_CRYPTO_ADDITIONAL_DATA_HEADER_LEN	16U
-/** Length of battery info (1-byte length and type field and 3-byte battery values field). */
-#define FP_CRYPTO_BATTERY_INFO_LEN		4U
+/** Length of battery info (1-byte length and type field, 1-byte battery values field). */
+#define FP_CRYPTO_BATTERY_INFO_LEN		2U
 
 /** Hash value using SHA-256.
  *

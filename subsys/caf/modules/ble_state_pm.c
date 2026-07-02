@@ -12,10 +12,27 @@
 #include <caf/events/module_state_event.h>
 #include <caf/events/power_manager_event.h>
 #include <caf/events/keep_alive_event.h>
+#include <caf/events/power_event.h>
 
+static atomic_t is_power_down = ATOMIC_INIT(0);
 
 static bool app_event_handler(const struct app_event_header *aeh)
 {
+	if (is_power_down_event(aeh)) {
+		if (!atomic_get(&is_power_down)) {
+			(void)atomic_set(&is_power_down, true);
+			power_manager_restrict(MODULE_IDX(MODULE), POWER_MANAGER_LEVEL_MAX);
+		}
+
+		return false;
+	}
+
+	if (is_wake_up_event(aeh)) {
+		(void)atomic_set(&is_power_down, false);
+
+		return false;
+	}
+
 	__ASSERT_NO_MSG(is_ble_peer_event(aeh));
 
 	static unsigned int connection_count;
@@ -49,3 +66,5 @@ static bool app_event_handler(const struct app_event_header *aeh)
 
 APP_EVENT_LISTENER(MODULE, app_event_handler);
 APP_EVENT_SUBSCRIBE(MODULE, ble_peer_event);
+APP_EVENT_SUBSCRIBE(MODULE, power_down_event);
+APP_EVENT_SUBSCRIBE(MODULE, wake_up_event);

@@ -161,7 +161,7 @@ struct bt_hids_rep {
 	uint8_t *data;
 
 	/** Size of the report. */
-	uint8_t size;
+	uint16_t size;
 };
 
 /** @brief HID notification event handler.
@@ -257,7 +257,7 @@ struct bt_hids_outp_feat_rep {
 	uint8_t idx;
 
 	/** Size of report. */
-	uint8_t size;
+	uint16_t size;
 
 	/** Report data offset. */
 	uint8_t offset;

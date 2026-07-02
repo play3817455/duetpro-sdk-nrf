@@ -25,11 +25,6 @@ LOG_MODULE_DECLARE(fast_pair, CONFIG_BT_FAST_PAIR_LOG_LEVEL);
 #define FIELD_LEN_TYPE_SIZE			sizeof(uint8_t)
 #define ENCODE_FIELD_LEN_TYPE(len, type)	(((len) << TYPE_BITS) | (type))
 
-#define BATTERY_LEVEL_BITS			7
-#define FIELD_BATTERY_STATUS_LEVEL_SIZE		sizeof(uint8_t)
-#define ENCODE_FIELD_BATTERY_STATUS_LEVEL(charging, level) \
-	(((charging ? 1 : 0) << BATTERY_LEVEL_BITS) | (level))
-
 enum fp_field_type {
 	FP_FIELD_TYPE_SHOW_PAIRING_UI_INDICATION = 0b0000,
 	FP_FIELD_TYPE_SALT			 = 0b0001,
@@ -287,7 +282,7 @@ int bt_fast_pair_adv_data_fill(struct bt_data *bt_adv_data, uint8_t *buf, size_t
 	if ((fp_adv_config.mode == BT_FAST_PAIR_ADV_MODE_NOT_DISC) &&
 	    (fp_adv_config.not_disc.battery_mode != BT_FAST_PAIR_ADV_BATTERY_MODE_NONE) &&
 	    (account_key_cnt == 0)) {
-		LOG_INF("Battery data can't be included when Account Key List is empty");
+		LOG_WRN("Battery data can't be included when Account Key List is empty");
 	}
 
 	net_buf_simple_init_with_data(&nb, buf, buf_size);

@@ -20,7 +20,7 @@ LOG_MODULE_DECLARE(fast_pair, CONFIG_BT_FAST_PAIR_LOG_LEVEL);
 #include "fp_message_stream.h"
 #include "fp_battery.h"
 
-NET_BUF_POOL_FIXED_DEFINE(fp_pool, 1,
+NET_BUF_POOL_FIXED_DEFINE(fp_pool, 6,
 			  BT_L2CAP_SDU_BUF_SIZE(256),
 			  CONFIG_BT_CONN_TX_USER_DATA_SIZE, NULL);
 
@@ -151,31 +151,36 @@ static int message_stream_ble_address_updated(struct bt_l2cap_chan *chan)
 
 static int message_stream_battery_updated(struct bt_l2cap_chan *chan)
 {
-	struct message_stream msg_stream = {
-		.msg_group = FP_DEVICE_INFORMATION_EVENT,
-		.msg_code = FP_DEVICE_INFO_BATTERY_UPDATED,
-		.additional_data_len = 1,
-		// .additional_data = {0xe4},
+	struct {
+		struct message_stream base;
+		uint8_t additional_data[BT_FAST_PAIR_BATTERY_COMP_COUNT];
+	} msg_stream_buf = {
+		.base = {
+			.msg_group = FP_DEVICE_INFORMATION_EVENT,
+			.msg_code = FP_DEVICE_INFO_BATTERY_UPDATED,
+			.additional_data_len = 1,
+		},
 	};
+
+	struct message_stream *msg_stream = &msg_stream_buf.base;
 
 	struct bt_fast_pair_battery_data battery_data = fp_battery_get_battery_data();
 	for (size_t i = 0; i < BT_FAST_PAIR_BATTERY_COMP_COUNT; i++) {
 		__ASSERT_NO_MSG(battery_data.batteries[i].level <= BIT_MASK(BATTERY_LEVEL_BITS));
-		msg_stream.additional_data[i] = ENCODE_FIELD_BATTERY_STATUS_LEVEL(
+		msg_stream->additional_data[i] = ENCODE_FIELD_BATTERY_STATUS_LEVEL(
 							battery_data.batteries[i].charging,
 							battery_data.batteries[i].level);
 	}
 
 	struct net_buf *buf;
-	// size_t len;
 
 	buf = net_buf_alloc(&fp_pool, K_FOREVER);
 	net_buf_reserve(buf, BT_L2CAP_SDU_CHAN_SEND_RESERVE);
 
-	net_buf_add_u8(buf, msg_stream.msg_group);
-	net_buf_add_u8(buf, msg_stream.msg_code);
-	net_buf_add_be16(buf, msg_stream.additional_data_len);
-	net_buf_add_u8(buf, msg_stream.additional_data[0]);
+	net_buf_add_u8(buf, msg_stream->msg_group);
+	net_buf_add_u8(buf, msg_stream->msg_code);
+	net_buf_add_be16(buf, msg_stream->additional_data_len);
+	net_buf_add_u8(buf, msg_stream->additional_data[0]);
 
 	LOG_DBG("");
 	int err = bt_l2cap_chan_send(chan, buf);
@@ -330,7 +335,7 @@ static int fp_message_stream_uninit(void)
 		return 0;
 	}
 
-	int err;
+	int err = 0;
 
 	is_enabled = false;
 

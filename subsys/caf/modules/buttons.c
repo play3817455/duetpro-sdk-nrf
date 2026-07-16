@@ -649,7 +649,7 @@ static bool app_event_handler(const struct app_event_header *aeh)
 	if (IS_ENABLED(CONFIG_CAF_BUTTONS_PM_EVENTS) &&
 	    is_power_down_event(aeh)) {
 		int err = suspend();
-		k_work_cancel_delayable(&button_pressed);
+	
 		if (!err) {
 			module_set_state(MODULE_STATE_STANDBY);
 			return false;

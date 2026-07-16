@@ -984,19 +984,6 @@ static bool handle_ble_peer_event(const struct ble_peer_event *event)
 		break;
 
 	case PEER_STATE_DISCONNECTED:
-	#if IS_ENABLED(CONFIG_DESKTOP_USB_ENABLE)
-		if(IS_ENABLED(DESKTOP_T1_BLE_DISCONNECTED_TYPE)){
-			if (usb_connected) {
-				LOG_INF("DESKTOP_T1_BLE_DISCONNECTED_TYPE Bonded peer power off, but USB connected, skip force power down");
-				//update_state(STATE_OFF);
-			} else {
-				LOG_INF("DESKTOP_T1_BLE_DISCONNECTED_TYPE Bonded peer power off, force system power down");
-				update_state(STATE_OFF);
-				force_power_down();
-			}
-			break;
-		}
-#endif
 		if (IS_ENABLED(CONFIG_CAF_BLE_ADV_POWER_DOWN_ON_DISCONNECTION_REASON_0X15)) {
 			bt_addr_le_t addr;
 
@@ -1012,7 +999,7 @@ static bool handle_ble_peer_event(const struct ble_peer_event *event)
 						LOG_INF("Bonded peer power off, but USB connected, skip force power down");
 						update_state(STATE_OFF);
 					} else {
-						LOG_INF("Bonded peer power off, force system power down");
+						LOG_INF("Bonded peer power off, force system power down->");
 						update_state(STATE_OFF);
 						force_power_down();
 					}

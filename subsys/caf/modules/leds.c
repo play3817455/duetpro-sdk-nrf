@@ -209,7 +209,11 @@ static void leds_start(void)
 static void leds_stop(void)
 {
 	for (size_t i = 0; i < ARRAY_SIZE(leds); i++) {
-		k_work_cancel_delayable(&leds[i].work);
+		struct k_work_sync sync;
+
+		/* Wait out in-flight PWM/GPIO work before power_off / suspend. */
+		(void)k_work_cancel_delayable_sync(&leds[i].work, &sync);
+		leds[i].effect = NULL;
 
 		set_off(&leds[i]);
 
@@ -293,6 +297,21 @@ static bool app_event_handler(const struct app_event_header *aeh)
 		return initialized;
 	}
 
+#if !defined(CONFIG_CAF_LEDS_PM_EVENTS)
+	/*
+	 * Sync-stop on power_off even when CAF_LEDS_PM_EVENTS=n (app may keep
+	 * charging LEDs during power_down). Runs before power_manager FINAL.
+	 */
+	if (is_power_off_event(aeh)) {
+		if (initialized) {
+			leds_stop();
+			initialized = false;
+		}
+
+		return false;
+	}
+#endif	
+
 	/* If event is unhandled, unsubscribe. */
 	__ASSERT_NO_MSG(false);
 
@@ -305,4 +324,6 @@ APP_EVENT_SUBSCRIBE(MODULE, module_state_event);
 #if CONFIG_CAF_LEDS_PM_EVENTS
 APP_EVENT_SUBSCRIBE(MODULE, power_down_event);
 APP_EVENT_SUBSCRIBE(MODULE, wake_up_event);
+#else
+APP_EVENT_SUBSCRIBE_EARLY(MODULE, power_off_event);
 #endif

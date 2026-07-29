@@ -398,19 +398,6 @@ static int ble_adv_start_undirected(void)
 		BUILD_ASSERT(CONFIG_CAF_BLE_ADV_SLOW_INT_MIN <= CONFIG_CAF_BLE_ADV_SLOW_INT_MAX);
 		adv_param.interval_min = CONFIG_CAF_BLE_ADV_SLOW_INT_MIN;
 		adv_param.interval_max = CONFIG_CAF_BLE_ADV_SLOW_INT_MAX;
-
-#if IS_ENABLED(CONFIG_DESKTOP_FAST_PAIR_END_STOP_ADVERTISING)
-		/* Stop advertising directly without suspending the module */
-		int err = bt_le_adv_stop();
-
-		if (err) {
-			LOG_ERR("Cannot stop Bluetooth LE advertising (err: %d)", err);
-		} else {
-			LOG_INF("Bluetooth LE advertising stopped");
-		}
-
-		return 0;
-#endif
 	}
 
 	adv_param.id = cur_identity;
@@ -764,9 +751,19 @@ static void fast_adv_end_fn(struct k_work *work)
 	__ASSERT_NO_MSG(state == STATE_ACTIVE);
 
 	req_fast_adv = false;
+
+#if IS_ENABLED(CONFIG_DESKTOP_FAST_PAIR_END_STOP_ADVERTISING)
+	/* End advertising after the fast window instead of continuing slow.
+	 * Must go to IDLE (not stay ACTIVE with radio off): otherwise
+	 * ble_peer_search stays active and ble_bond will not restart on key.
+	 */
+	LOG_INF("Fast advertising ended, stopping advertising");
+	update_state(STATE_IDLE);
+#else
 	update_state(STATE_ACTIVE);
 
 	__ASSERT_NO_MSG(!fast_adv);
+#endif
 }
 
 static void rpa_rotate_fn(struct k_work *work)

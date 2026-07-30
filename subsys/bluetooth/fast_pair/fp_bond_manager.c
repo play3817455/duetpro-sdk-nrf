@@ -5,6 +5,7 @@
  */
 
 #include <errno.h>
+#include <inttypes.h>
 #include <zephyr/bluetooth/conn.h>
 
 #include <bluetooth/fast_pair/fast_pair.h>
@@ -66,7 +67,11 @@ static void bond_address_cmp(const struct bt_bond_info *info, void *user_data)
 	struct bond_find_ctx *ctx = user_data;
 
 	if (bt_addr_le_eq(ctx->bond_addr, &info->addr)) {
-		__ASSERT_NO_MSG(!ctx->bond_found);
+		/* The same peer address may exist under multiple local identities when
+		 * CONFIG_BT_ID_AUTO_SWAP_MATCHING_BONDS is enabled (nRF Desktop erase
+		 * advertising). Accept the first match; callers that must clear all
+		 * copies iterate identities themselves (see bond_remove).
+		 */
 		ctx->bond_found = true;
 	}
 }
@@ -84,6 +89,7 @@ static int bond_identity_find(uint8_t *identity, const bt_addr_le_t *addr)
 			if (identity) {
 				*identity = id;
 			}
+			break;
 		}
 	}
 
@@ -92,15 +98,34 @@ static int bond_identity_find(uint8_t *identity, const bt_addr_le_t *addr)
 
 static int bond_remove(const bt_addr_le_t *addr)
 {
-	uint8_t identity;
-	int err;
+	bool removed = false;
+	int err = -ESRCH;
 
-	err = bond_identity_find(&identity, addr);
-	if (err) {
-		return err;
+	/* Unpair on every local identity. With BT_ID_AUTO_SWAP_MATCHING_BONDS the
+	 * same address can be present on more than one identity until the app
+	 * finishes erase-adv swap.
+	 */
+	for (uint8_t id = 0; id < CONFIG_BT_ID_MAX; id++) {
+		struct bond_find_ctx ctx = {
+			.bond_found = false,
+			.bond_addr = addr,
+		};
+
+		bt_foreach_bond(id, bond_address_cmp, &ctx);
+		if (!ctx.bond_found) {
+			continue;
+		}
+
+		err = bt_unpair(id, addr);
+		if (err) {
+			LOG_ERR("bt_unpair failed for id %" PRIu8 " (err %d)", id, err);
+			return err;
+		}
+
+		removed = true;
 	}
 
-	return bt_unpair(identity, addr);
+	return removed ? 0 : -ESRCH;
 }
 
 static bool is_addr_bonded(const bt_addr_le_t *addr)

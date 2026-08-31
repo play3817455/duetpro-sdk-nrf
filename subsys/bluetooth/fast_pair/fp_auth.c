@@ -103,12 +103,33 @@ static int send_auth_cancel(struct bt_conn *conn)
 	return err;
 }
 
+#if CONFIG_BT_FAST_PAIR_PASSKEY
+static void (*send_passkey_req)(bool active);
+
+void bt_fast_pair_auth_passkey_request_register(void *cb)
+{
+	send_passkey_req = cb;
+}
+
+static void request_passkey_input(bool active)
+{
+	if (send_passkey_req) {
+		send_passkey_req(active);
+	}
+}
+#endif
+
 static void disconnected(struct bt_conn *conn, uint8_t reason)
 {
+	ARG_UNUSED(reason);
+
 	if (!bt_fast_pair_is_ready()) {
 		return;
 	}
 
+#if CONFIG_BT_FAST_PAIR_PASSKEY
+	request_passkey_input(false);
+#endif
 	clear_conn_context(conn);
 }
 
@@ -142,12 +163,6 @@ static enum bt_security_err auth_pairing_accept(struct bt_conn *conn,
 }
 
 #if CONFIG_BT_FAST_PAIR_PASSKEY
-static void (*send_passkey_req)(bool active);
-
-void bt_fast_pair_auth_passkey_request_register(void *cb) {
-	send_passkey_req = cb;
-}
-
 int bt_fast_pair_auth_passkey_input(struct bt_conn *active_conn, const uint32_t passkey)
 {
 	// if (unlikely(!bt_fast_pair_is_ready())) {
@@ -194,7 +209,7 @@ static void auth_passkey_entry(struct bt_conn *conn)
 		return;
 	}
 
-	send_passkey_req(true);
+	request_passkey_input(true);
 	LOG_INF("Passkey input started");
 }
 #else
@@ -260,7 +275,7 @@ static void auth_cancel(struct bt_conn *conn)
 		return;
 	}
 #if CONFIG_BT_FAST_PAIR_PASSKEY
-	send_passkey_req(false);
+	request_passkey_input(false);
 #endif
 	LOG_WRN("Authentication cancel");
 	clear_conn_context(conn);
@@ -290,11 +305,14 @@ static void pairing_complete(struct bt_conn *conn, bool bonded)
 	}
 
 #if CONFIG_BT_FAST_PAIR_PASSKEY
+	request_passkey_input(false);
+
 	if (IS_ENABLED(CONFIG_BT_FAST_PAIR_BOND_MANAGER)) {
 		/* Saving potential bond. */
 		int err = fp_keys_bond_save(conn);
 		if (err) {
 			LOG_ERR("Failed to save potential bond %d", err);
+			clear_conn_context(conn);
 			return;
 		}
 	}
@@ -332,8 +350,15 @@ static void pairing_failed(struct bt_conn *conn, enum bt_security_err reason)
 	}
 
 	LOG_WRN("Pairing failed");
+#if CONFIG_BT_FAST_PAIR_PASSKEY
+	request_passkey_input(false);
+#endif
 	fp_keys_drop_key(conn);
 	clear_conn_context(conn);
+	/* Phone PIN timeout often leaves the link up until the 30s security
+	 * timer. Drop it now so passkey/HID and Pair button recover immediately.
+	 */
+	(void)bt_conn_disconnect(conn, BT_HCI_ERR_REMOTE_USER_TERM_CONN);
 }
 
 static const struct bt_conn_auth_cb conn_auth_callbacks = {

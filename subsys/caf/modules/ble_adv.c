@@ -674,6 +674,21 @@ static void update_fast_adv_work(void)
 	}
 }
 
+void ble_adv_reset_fast_adv_timeout(void)
+{
+	if (!IS_ENABLED(CONFIG_CAF_BLE_ADV_FAST_ADV)) {
+		return;
+	}
+
+	req_fast_adv = true;
+	fast_adv = true;
+	(void)k_work_cancel_delayable(&fast_adv_end);
+	(void)k_work_schedule(&fast_adv_end,
+			      K_SECONDS(CONFIG_CAF_BLE_ADV_FAST_ADV_TIMEOUT));
+	LOG_INF("Fast advertising timeout reset (%d s)",
+		CONFIG_CAF_BLE_ADV_FAST_ADV_TIMEOUT);
+}
+
 static void notify_ble_stack(void)
 {
 	(void)k_work_cancel(&adv_delayed_start);
@@ -988,8 +1003,14 @@ static bool handle_ble_peer_event(const struct ble_peer_event *event)
 			/* Check if disconnected peer was bonded. */
 			if (bt_addr_le_cmp(&addr, BT_ADDR_LE_ANY) &&
 			    !bt_addr_le_cmp(&addr, bt_conn_get_dst(event->id))) {
-				if ((event->reason == BT_HCI_ERR_REMOTE_POWER_OFF || event->reason == BT_HCI_ERR_REMOTE_USER_TERM_CONN 
-					|| event->reason == BT_HCI_ERR_CONN_TIMEOUT) &&
+				/*
+				 * Only HCI 0x15 (Remote Device Terminated due to
+				 * Power Off) means the host actually shut down.
+				 * 0x13 (Remote User Terminated) is also used when
+				 * USB/Pogo is unplugged — the host is still on and
+				 * the keyboard must keep advertising to reconnect.
+				 */
+				if ((event->reason == BT_HCI_ERR_REMOTE_POWER_OFF) &&
 				    (state != STATE_OFF)) {
 #if IS_ENABLED(CONFIG_DESKTOP_USB_ENABLE)
 					if (usb_connected) {

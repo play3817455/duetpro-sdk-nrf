@@ -16,6 +16,20 @@
 
 #include <caf/key_id.h>
 #include <caf/gpio_pins.h>
+
+/* Describes a 2x2 key matrix rectangle used for intentional multi-key combos.
+ * The rows/columns use the col[]/row[] indices defined in the board's
+ * buttons_def header, matching KEY_ID(col_index, row_index).
+ */
+struct button_combo_rect {
+	uint8_t col_a;
+	uint8_t row_a;
+	uint8_t col_b;
+	uint8_t row_b;
+	uint8_t ghost_col;
+	uint8_t ghost_row;
+};
+
 #include CONFIG_CAF_BUTTONS_DEF_PATH
 
 #include <app_event_manager.h>
@@ -342,6 +356,13 @@ static void scan_fn(struct k_work *work)
 
 	/* Prevent ghosting */
 	uint32_t cur_state[COLUMNS];
+	/* Corners whose reported state is set by a combo and may therefore
+	 * differ from raw_state (the ghost keeps reading as pressed because of
+	 * the matrix short).
+	 */
+	uint32_t combo_override[COLUMNS];
+
+	memset(combo_override, 0, sizeof(combo_override));
 	for (size_t i = 0; i < COLUMNS; i++) {
 		uint32_t blocking_mask = 0;
 		for (size_t j = 0; j < COLUMNS; j++) {
@@ -358,6 +379,49 @@ static void scan_fn(struct k_work *work)
 		}
 	}
 
+#ifdef BUTTON_COMBO_DEBOOST
+	/* Intentional multi-key combos forming a 2x2 rectangle in the matrix.
+	 * When three or more corners are active the fourth is a ghost, and the
+	 * generic de-ghosting above drops the whole group. For these known
+	 * rectangles bypass it: force the intended corners and remove the
+	 * designated ghost corner.
+	 */
+	for (size_t k = 0; k < ARRAY_SIZE(button_combo_rects); k++) {
+		const struct button_combo_rect *combo = &button_combo_rects[k];
+		const uint8_t combo_col[4] = { combo->col_a, combo->col_a,
+					       combo->col_b, combo->col_b };
+		const uint8_t combo_row[4] = { combo->row_a, combo->row_b,
+					       combo->row_a, combo->row_b };
+		uint8_t present = 0;
+
+		for (size_t m = 0; m < ARRAY_SIZE(combo_col); m++) {
+			if (raw_state[combo_col[m]] & BIT(combo_row[m])) {
+				present++;
+			}
+		}
+
+		if (present < 3) {
+			/* Rectangle not active, keep generic de-ghosting. */
+			continue;
+		}
+
+		for (size_t m = 0; m < ARRAY_SIZE(combo_col); m++) {
+			bool is_ghost = (combo_col[m] == combo->ghost_col) &&
+					(combo_row[m] == combo->ghost_row);
+
+			if (is_ghost) {
+				WRITE_BIT(cur_state[combo->ghost_col],
+					  combo->ghost_row, 0);
+				WRITE_BIT(combo_override[combo->ghost_col],
+					  combo->ghost_row, 1);
+			} else if (raw_state[combo_col[m]] & BIT(combo_row[m])) {
+				WRITE_BIT(cur_state[combo_col[m]],
+					  combo_row[m], 1);
+			}
+		}
+	}
+#endif /* BUTTON_COMBO_DEBOOST */
+
 	/* Emit event for any key state change */
 	bool any_pressed = false;
 	size_t evt_limit = 0;
@@ -369,7 +433,8 @@ static void scan_fn(struct k_work *work)
 			bool was_pressed = settled_state[i] & BIT(j);
 
 			if ((is_pressed != was_pressed) &&
-			    (is_pressed == is_raw_pressed) &&
+			    ((is_pressed == is_raw_pressed) ||
+			     (combo_override[i] & BIT(j))) &&
 			    (evt_limit < CONFIG_CAF_BUTTONS_EVENT_LIMIT)) {
 				struct button_event *event = new_button_event();
 
